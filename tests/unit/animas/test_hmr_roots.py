@@ -86,7 +86,7 @@ async def test_multi_root_watch_lifecycle(tmp_path: Any) -> None:
     service._watch_config = watch_cfg
     service._start_fs_watch()
     assert len(service._fs_watches) == 2
-    service._stop_fs_watch(service._fs_watches, None)
+    service._stop_fs_watch(service._fs_watches)
     assert service._fs_watches == []
     assert WatchOptions(filter=["."]) is not None
 
@@ -107,7 +107,96 @@ async def test_watch_ignores_filtered_changes(tmp_path: Any) -> None:
     service._fs_watches[0].emit("change", (tmp_path / "skip.pyc").as_uri())
     await asyncio.sleep(0)
     assert service._stashed == {}
-    service._stop_fs_watch(service._fs_watches, None)
+    service._stop_fs_watch(service._fs_watches)
+
+
+async def _watch_service(tmp_path: Any, debounce: float) -> Any:
+    ctx = Context()
+    ctx.use(FsService)
+    await ctx.flush()
+    LocalFs(ctx)
+    service = HmrService(ctx, {"root": str(tmp_path)})
+    service._watch_config = {"enabled": True, "files": ["."], "debounce": debounce}
+    service._start_fs_watch()
+    return service
+
+
+@pytest.mark.asyncio
+async def test_stop_cancels_pending_watch_flush(tmp_path: Any) -> None:
+    """A change stashed inside the debounce window dies with the watch."""
+    service = await _watch_service(tmp_path, 20.0)
+    reconciled: list[Any] = []
+
+    async def record(callback: Any = None) -> None:
+        reconciled.append(callback)
+
+    service.reconcile = record  # type: ignore[method-assign]
+    service._fs_watches[0].emit("change", (tmp_path / "mod.py").as_uri())
+    await asyncio.sleep(0.01)
+    flush = service._fs_flush_task
+    assert flush is not None
+    service.stop()
+    await asyncio.sleep(0)
+    assert flush.cancelled()
+    assert service._fs_flush_task is None
+    # Outlive the debounce window: a cancelled flush must not reconcile.
+    await asyncio.sleep(0.1)
+    assert reconciled == []
+
+
+@pytest.mark.asyncio
+async def test_change_racing_stop_is_ignored(tmp_path: Any) -> None:
+    """A change event already queued when stop() runs must not start a flush."""
+    service = await _watch_service(tmp_path, 20.0)
+    service._fs_watches[0].emit("change", (tmp_path / "mod.py").as_uri())
+    # The watcher dispatches listeners through a task, so stop() now lands
+    # before on_change runs: the stash it would build is already worthless.
+    service.stop()
+    await asyncio.sleep(0.01)
+    assert service._fs_flush_task is None
+
+
+@pytest.mark.asyncio
+async def test_flush_past_the_debounce_window_drops_the_stash(tmp_path: Any) -> None:
+    """A flush that was already past its sleep when stop() ran must not reconcile."""
+    service = await _watch_service(tmp_path, 0.0)
+    service.stop()
+    reconciled: list[Any] = []
+
+    async def record(callback: Any = None) -> None:
+        reconciled.append(callback)
+
+    service.reconcile = record  # type: ignore[method-assign]
+    await service._flush_fs_watch({tmp_path / "late.py"})
+    assert reconciled == []
+
+
+@pytest.mark.asyncio
+async def test_change_during_reconcile_does_not_cancel_it(tmp_path: Any) -> None:
+    """A later change must not cancel an in-flight reconcile transaction."""
+    service = await _watch_service(tmp_path, 0.0)
+    calls: list[list[str]] = []
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def reconcile(callback: Any = None) -> None:
+        roots = sorted(path.name for path in (callback() if callback else ()))
+        if not calls:
+            started.set()
+            await release.wait()
+        calls.append(roots)
+
+    service.reconcile = reconcile  # type: ignore[method-assign]
+    service._fs_watches[0].emit("change", (tmp_path / "a.py").as_uri())
+    await asyncio.wait_for(started.wait(), 1)
+    assert service._fs_flush_task is None
+    service._fs_watches[0].emit("change", (tmp_path / "b.py").as_uri())
+    await asyncio.sleep(0.01)
+    release.set()
+    await asyncio.sleep(0.1)
+    service.stop()
+    assert calls[0] == ["a.py"]
+    assert ["b.py"] in calls[1:]
 
 
 def test_disjoint_roots_ignore_and_graph(tmp_path: Any) -> None:

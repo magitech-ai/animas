@@ -308,9 +308,12 @@ async def test_watch_enabled_uses_fs_service_and_reconciles(
     assert seen == [{target, tmp_path / "other.py"}]
 
     pending = asyncio.ensure_future(asyncio.sleep(10))
-    result = hmr._stop_fs_watch(hmr._fs_watches, pending)
+    hmr._fs_flush_task = pending
+    result = hmr._stop_fs_watch(hmr._fs_watches)
     if result is not None and inspect.isawaitable(result):
         await result
+    assert pending.cancelled() or pending.cancelling()
+    assert hmr._fs_flush_task is None
     assert hmr._active is False
 
     class SyncWatch:
@@ -322,7 +325,7 @@ async def test_watch_enabled_uses_fs_service_and_reconciles(
     assert hmr._active is False
 
     # No pending task and an awaitable disposer are both accepted paths.
-    hmr._stop_fs_watch([SyncWatch()], None)
+    hmr._stop_fs_watch([SyncWatch()])
 
     class AsyncWatch:
         def dispose(self) -> Any:
