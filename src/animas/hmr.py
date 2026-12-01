@@ -238,6 +238,9 @@ class HmrService(Service):
         self._consumed: dict[str, _Stat] = {}
         self._reload_task: asyncio.Task[dict[str, bool]] | None = None
         self._debounce_task: asyncio.Task[None] | None = None
+        self._fs_flush_task: asyncio.Task[None] | None = None
+        # Flushes that already handed the slot over but are still reconciling.
+        self._in_flight_flushes: set[asyncio.Task[None]] = set()
         # Parse cache: source path -> (stat, imported in-root modules).
         self._graph_cache: dict[Path, tuple[_Stat, frozenset[str]]] = {}
         self._reconcile_lock = asyncio.Lock()
@@ -265,21 +268,32 @@ class HmrService(Service):
         watch_cfg = self._watch_config
         assert watch_cfg is not None
         stashed: set[Path] = set()
-        task: asyncio.Task[None] | None = None
         watches: list[Any] = []
 
         def on_change(url: str) -> None:
             from urllib.parse import urlsplit
             from urllib.request import url2pathname
 
+            # The watcher dispatches listeners through a task, so a change can
+            # land after stop() already dropped the watches: stashing it would
+            # drive a debounce flush into a stopped service.
+            if not self._active:
+                return
+            # A stop-then-start cycle installs a fresh watch list; an event
+            # queued against the previous one must not stash into its dead set.
+            if watches is not self._fs_watches:
+                return
             path = Path(url2pathname(urlsplit(url).path))
             if self._is_ignored(path):
                 return
             stashed.add(path)
-            nonlocal task
-            if task is not None and not task.done():
-                task.cancel()
+            self._cancel_fs_flush()
             task = asyncio.get_running_loop().create_task(self._flush_fs_watch(stashed))
+            # _flush_fs_watch clears the slot before reconciling, so hold our
+            # own strong reference until the task is actually done.
+            self._in_flight_flushes.add(task)
+            task.add_done_callback(self._in_flight_flushes.discard)
+            self._fs_flush_task = task
 
         for root in self.roots:
             watch = self.ctx.fs.watch(root, WatchOptions(filter=watch_cfg["files"]))
@@ -288,19 +302,29 @@ class HmrService(Service):
         self._fs_watches = watches
         self._fs_watch = watches[0]  # legacy single-watch surface
         self._active = True
-        self.ctx.effect(lambda: lambda: self._stop_fs_watch(watches, task))
+        self.ctx.effect(lambda: lambda: self._stop_fs_watch(watches))
+
+    def _cancel_fs_flush(self) -> None:
+        """Drop the pending debounce flush, if any."""
+        task = self._fs_flush_task
+        self._fs_flush_task = None
+        if task is not None:
+            task.cancel()
 
     async def _flush_fs_watch(self, stashed: set[Path]) -> None:
         await asyncio.sleep(self._watch_config["debounce"] / 1000)  # type: ignore[index]
+        # Hand the slot over before reconciling: cancelling a task that awaits
+        # the reconcile cancels the transaction and its fiber transitions with
+        # it (the same reason _debounced_reload clears its slot first).
+        self._fs_flush_task = None
         roots = set(stashed)
         stashed.clear()
+        if not self._active:
+            return
         await self.reconcile(lambda: roots)
 
-    def _stop_fs_watch(
-        self, watches: list[Any], task: asyncio.Task[None] | None
-    ) -> None:
-        if task is not None and not task.done():
-            task.cancel()
+    def _stop_fs_watch(self, watches: list[Any]) -> None:
+        self._cancel_fs_flush()
         self._active = False
         for watch in watches:
             result = watch.dispose()
@@ -351,6 +375,7 @@ class HmrService(Service):
         self._debounce_task = None
         if task is not None:
             task.cancel()
+        self._cancel_fs_flush()
         for disposer in self._disposers:
             disposer()
         self._disposers = []
