@@ -239,6 +239,8 @@ class HmrService(Service):
         self._reload_task: asyncio.Task[dict[str, bool]] | None = None
         self._debounce_task: asyncio.Task[None] | None = None
         self._fs_flush_task: asyncio.Task[None] | None = None
+        # Flushes that already handed the slot over but are still reconciling.
+        self._in_flight_flushes: set[asyncio.Task[None]] = set()
         # Parse cache: source path -> (stat, imported in-root modules).
         self._graph_cache: dict[Path, tuple[_Stat, frozenset[str]]] = {}
         self._reconcile_lock = asyncio.Lock()
@@ -277,14 +279,21 @@ class HmrService(Service):
             # drive a debounce flush into a stopped service.
             if not self._active:
                 return
+            # A stop-then-start cycle installs a fresh watch list; an event
+            # queued against the previous one must not stash into its dead set.
+            if watches is not self._fs_watches:
+                return
             path = Path(url2pathname(urlsplit(url).path))
             if self._is_ignored(path):
                 return
             stashed.add(path)
             self._cancel_fs_flush()
-            self._fs_flush_task = asyncio.get_running_loop().create_task(
-                self._flush_fs_watch(stashed)
-            )
+            task = asyncio.get_running_loop().create_task(self._flush_fs_watch(stashed))
+            # _flush_fs_watch clears the slot before reconciling, so hold our
+            # own strong reference until the task is actually done.
+            self._in_flight_flushes.add(task)
+            task.add_done_callback(self._in_flight_flushes.discard)
+            self._fs_flush_task = task
 
         for root in self.roots:
             watch = self.ctx.fs.watch(root, WatchOptions(filter=watch_cfg["files"]))

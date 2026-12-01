@@ -124,7 +124,7 @@ async def _watch_service(tmp_path: Any, debounce: float) -> Any:
 @pytest.mark.asyncio
 async def test_stop_cancels_pending_watch_flush(tmp_path: Any) -> None:
     """A change stashed inside the debounce window dies with the watch."""
-    service = await _watch_service(tmp_path, 20.0)
+    service = await _watch_service(tmp_path, 50.0)
     reconciled: list[Any] = []
 
     async def record(callback: Any = None) -> None:
@@ -132,7 +132,12 @@ async def test_stop_cancels_pending_watch_flush(tmp_path: Any) -> None:
 
     service.reconcile = record  # type: ignore[method-assign]
     service._fs_watches[0].emit("change", (tmp_path / "mod.py").as_uri())
-    await asyncio.sleep(0.01)
+    # Yield until the flush is scheduled instead of sleeping a fixed slice:
+    # a 10 ms margin against a 20 ms debounce flakes on a loaded runner.
+    for _ in range(100):
+        if service._fs_flush_task is not None:
+            break
+        await asyncio.sleep(0)
     flush = service._fs_flush_task
     assert flush is not None
     service.stop()
@@ -141,6 +146,29 @@ async def test_stop_cancels_pending_watch_flush(tmp_path: Any) -> None:
     assert service._fs_flush_task is None
     # Outlive the debounce window: a cancelled flush must not reconcile.
     await asyncio.sleep(0.1)
+    assert reconciled == []
+
+
+@pytest.mark.asyncio
+async def test_change_from_previous_watch_is_ignored_after_restart(
+    tmp_path: Any,
+) -> None:
+    """A queued event from the previous watch must not stash into the new one."""
+    service = await _watch_service(tmp_path, 20.0)
+    reconciled: list[Any] = []
+
+    async def record(callback: Any = None) -> None:
+        reconciled.append(callback)
+
+    service.reconcile = record  # type: ignore[method-assign]
+    stale = service._fs_watches[0]
+    # stop() empties the slot and a restart fills it again before the watcher
+    # dispatches the queued event: _active is True, the list is a new one.
+    service._fs_watches = []
+    service._active = True
+    stale.emit("change", (tmp_path / "mod.py").as_uri())
+    await asyncio.sleep(0.05)
+    assert service._fs_flush_task is None
     assert reconciled == []
 
 
