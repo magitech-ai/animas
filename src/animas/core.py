@@ -1931,8 +1931,7 @@ class Context:
     def effect(self, func: Callable[[], Any], label: str | None = None) -> Disposer:
         """Register a cleanup-aware reversible effect on the active fiber.
 
-        ``func`` may return any effect shape accepted by Cordis rc.13
-        (``fiber.ts:60-76, 240-289``): a disposer, nothing, an iterable of
+        ``func`` may return any effect shape: a disposer, nothing, an iterable of
         disposers, a promise of one of those, or an async iterable of
         disposers. Every yielded disposer is collected and run once, in
         reverse registration order, when the returned disposer is called or

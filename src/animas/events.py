@@ -317,8 +317,8 @@ class EventBus:
         so a failing listener can neither cancel the healthy ones nor mask the
         other failures. All ``Exception`` failures are aggregated into one
         ``ExceptionGroup`` — including a single failure, which becomes a group
-        with one member. This is the Cordis rc.13 contract: ``parallel`` throws
-        ``AggregateError`` whenever any listener rejects (``events.ts:110-119``).
+        with one member. Listener failures are aggregated into one
+        ``ExceptionGroup`` whenever any listener raises.
         A non-``Exception`` ``BaseException`` (e.g. ``CancelledError``) cannot be
         grouped and is re-raised as-is once every listener has finished. Each
         failure carries a note identifying its listener.
