@@ -1,6 +1,5 @@
-"""The rc.13 filesystem service: mountable providers and routed watches.
+"""Mountable filesystem service: routed watches over absolute paths.
 
-Python port of ``packages/fs`` and ``packages/fs-node`` from Cordis v4.0.0-rc.13.
 Locations are absolute paths (or ``file:`` URI strings); providers are mounted
 at a scheme such as ``file:`` or at a directory prefix, and each operation goes
 to the provider with the longest matching prefix.

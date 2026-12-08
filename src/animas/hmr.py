@@ -564,7 +564,7 @@ class HmrService(Service):
         return None
 
     def _is_ignored(self, path: Path) -> bool:
-        """Match dsh-style ignore patterns against a changed path."""
+        """Match ignore patterns against a changed path."""
         root = self._root_for(path)
         if root is None:
             return False
