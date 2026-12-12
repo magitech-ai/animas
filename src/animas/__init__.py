@@ -2,7 +2,7 @@
 Animas: The Composable Micro-Kernel by Magitech.
 """
 
-__version__ = "2.2.0"
+__version__ = "2.2.1"
 
 from animas.core import Context, Fiber, FiberState, Service, inject
 from animas.events import DisposableList, Disposer, EventBus, EventMode, is_bailed

@@ -1,6 +1,6 @@
 [project]
 name = "animas"
-version = "2.2.0"
+version = "2.2.1"
 description = "Animas: The Composable Micro-Kernel by Magitech"
 readme = "README.md"
 license = "MIT"
