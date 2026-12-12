@@ -206,13 +206,21 @@ async def test_change_during_reconcile_does_not_cancel_it(tmp_path: Any) -> None
     calls: list[list[str]] = []
     started = asyncio.Event()
     release = asyncio.Event()
+    # The real reconcile() holds _reconcile_lock across the whole
+    # transaction, so concurrent flushes serialize instead of interleaving.
+    # The fake must do the same: without it, which call appends first is
+    # decided by asyncio.Event waiter wakeup order after release.set() --
+    # an implementation detail, not something the flush machinery controls --
+    # and the later change's call can land first (b.py before a.py).
+    reconcile_lock = asyncio.Lock()
 
     async def reconcile(callback: Any = None) -> None:
-        roots = sorted(path.name for path in (callback() if callback else ()))
-        if not calls:
-            started.set()
-            await release.wait()
-        calls.append(roots)
+        async with reconcile_lock:
+            roots = sorted(path.name for path in (callback() if callback else ()))
+            if not calls:
+                started.set()
+                await release.wait()
+            calls.append(roots)
 
     service.reconcile = reconcile  # type: ignore[method-assign]
     service._fs_watches[0].emit("change", (tmp_path / "a.py").as_uri())
